@@ -1,0 +1,226 @@
+# Secure Path Normalization and Canonical Validation for SonarQube S2083
+
+## Objective
+
+Prevent path traversal and directory escape vulnerabilities when working with user-influenced file system paths.
+
+This secure coding pattern is intended to help satisfy **SonarQube rule S2083** by ensuring that all file paths are normalized, canonicalized, and constrained to a trusted base directory before use.
+
+---
+
+## Security Risk
+
+If user-controlled input is used in file operations without proper normalization and validation, an attacker may be able to:
+
+- read unauthorized files
+- overwrite sensitive files
+- move files outside approved directories
+- delete unintended files
+- bypass intended storage boundaries
+
+Examples of dangerous input include:
+
+- `..\..\web.config`
+- `/etc/passwd`
+- `C:\SensitiveFolder\secret.txt`
+
+---
+
+## Secure Coding Rule
+
+For any file-system operation involving user-controlled or partially user-controlled input:
+
+1. Treat the base directory as trusted and canonicalize it using `Path.GetFullPath`.
+2. Normalize the base directory to include a trailing directory separator.
+3. Reduce user input to the minimum safe component where applicable, such as `Path.GetFileName`.
+4. Canonicalize the final combined path using `Path.GetFullPath`.
+5. Verify the canonical path remains within the canonical trusted base directory using a strict prefix check against the normalized base directory.
+6. Reject the operation if validation fails.
+
+---
+
+## Generic Reusable Implementation
+
+```csharp
+using System;
+using System.IO;
+
+public static class SecurePathValidation
+{
+    public static string NormalizeDirectoryPath(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+
+        if (!fullPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+        {
+            fullPath += Path.DirectorySeparatorChar;
+        }
+
+        return fullPath;
+    }
+
+    public static bool IsPathUnderDirectory(string baseDirectory, string candidatePath)
+    {
+        string normalizedBaseDirectory = NormalizeDirectoryPath(baseDirectory);
+        string normalizedCandidatePath = Path.GetFullPath(candidatePath);
+
+        return normalizedCandidatePath.StartsWith(normalizedBaseDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string GetValidatedPath(string baseDirectory, string userSuppliedName)
+    {
+        if (string.IsNullOrWhiteSpace(userSuppliedName))
+        {
+            throw new ArgumentException("Path input is required.", nameof(userSuppliedName));
+        }
+
+        string safeName = Path.GetFileName(userSuppliedName);
+
+        if (!IsValidFileName(safeName))
+        {
+            throw new InvalidOperationException("Invalid file name.");
+        }
+
+        string normalizedBaseDirectory = NormalizeDirectoryPath(baseDirectory);
+        string combinedPath = Path.Combine(normalizedBaseDirectory, safeName);
+        string canonicalPath = Path.GetFullPath(combinedPath);
+
+        if (!IsPathUnderDirectory(normalizedBaseDirectory, canonicalPath))
+        {
+            throw new UnauthorizedAccessException("Path escapes the trusted base directory.");
+        }
+
+        return canonicalPath;
+    }
+
+    public static bool IsValidFileName(string fileName)
+    {
+        return fileName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
+    }
+}
+```
+
+---
+
+## Secure Usage Example
+
+```csharp
+string trustedBaseDirectory = Server.MapPath("~/App_Data/Imports");
+string validatedSourcePath = SecurePathValidation.GetValidatedPath(trustedBaseDirectory, originalFileName);
+
+if (!File.Exists(validatedSourcePath))
+{
+    throw new FileNotFoundException("Source file not found.", validatedSourcePath);
+}
+```
+
+---
+
+## Secure Move Example
+
+```csharp
+string trustedBaseDirectory = Server.MapPath("~/App_Data/Imports");
+
+string sourcePath = SecurePathValidation.GetValidatedPath(trustedBaseDirectory, originalFileName);
+string destinationPath = SecurePathValidation.GetValidatedPath(trustedBaseDirectory, newFileName);
+
+File.Move(sourcePath, destinationPath);
+```
+
+---
+
+## Noncompliant Example
+
+```csharp
+string fullBasePath = Path.GetFullPath(baseDirectory);
+string fullCandidatePath = Path.GetFullPath(Path.Combine(baseDirectory, userInput));
+
+if (fullCandidatePath.StartsWith(fullBasePath, StringComparison.OrdinalIgnoreCase))
+{
+    File.Move(fullCandidatePath, destinationPath);
+}
+```
+
+### Why this is unsafe
+
+This check is weak because string prefix matching without a normalized trailing separator can produce false positives.
+
+Example:
+
+- base directory: `C:\Imports`
+- malicious path: `C:\Imports_Evil\file.txt`
+
+The second path still starts with `C:\Imports`, but it is not inside that directory.
+
+---
+
+## Compliant Comparison Rule
+
+Always compare against a normalized base directory with a trailing directory separator.
+
+### Safe form
+
+- `C:\Imports\`
+
+### Unsafe form
+
+- `C:\Imports`
+
+---
+
+## Developer Checklist
+
+Before performing any file operation:
+
+- [ ] Canonicalize the trusted base directory using `Path.GetFullPath()`
+- [ ] Ensure the normalized base directory ends with a directory separator
+- [ ] Sanitize user input with `Path.GetFileName()` when only a file name is expected
+- [ ] Canonicalize the final combined path using `Path.GetFullPath()`
+- [ ] Verify the canonical path remains under the trusted base directory
+- [ ] Reject the operation if validation fails
+- [ ] Log security validation failures where appropriate
+
+---
+
+## Recommended Use Cases
+
+Apply this pattern to:
+
+- file upload handling
+- file download handling
+- file rename operations
+- file move operations
+- file delete operations
+- import/export processing
+- archive extraction validation
+- temporary file generation in controlled directories
+
+---
+
+## Notes
+
+- Prefer allow-list validation where possible.
+- If only a file name is expected, do not accept full paths from the user.
+- Avoid using raw user input directly in `Path.Combine`, `File.Move`, `File.Delete`, `File.Open`, or similar APIs without canonical validation.
+- Keep path validation logic centralized in a reusable helper class to improve consistency and analyzer visibility.
+
+---
+
+## SonarQube Mapping
+
+- **Rule**: S2083
+- **Category**: Path traversal / file path injection
+- **Primary mitigation**: Canonicalization + trusted base directory enforcement
+
+---
+
+## Summary
+
+The secure pattern is:
+
+1. Canonicalize the trusted base directory.
+2. Normalize it with a trailing separator.
+3. Sanitize the user-controlled file name.
+4. Canonicalize the combined candidate path.
+5. Verify the candidate stays inside the trusted base directory.
+6. Only then perform the file operation.
